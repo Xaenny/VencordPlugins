@@ -254,11 +254,11 @@ differs before replacing it, so edits made in the wrong place are never lost sil
 
 ### Verified against
 
-Last checked **2026-11-05** against **Vencord v1.15.16** and Discord PTB: all six plugins type-check and
-build, and all 15 webpack patches still match the live bundle
-(`node scripts/verify-patches.mjs ptb`).
+Last checked **2026-12-13** against **Vencord v1.15.22** and Discord PTB: all six plugins type-check
+and build, all 14 webpack patches still match the live bundle, and every component lookup resolves to
+exactly one module (`node scripts/verify-patches.mjs ptb`).
 
-Two Vencord releases moved the API under these plugins, and both are migrated:
+Three Vencord releases moved the API under these plugins, and all are migrated:
 
 - **v1.15.11** changed `showToast` to a single object (`showToast({ text, variant })`) and renamed the
   `"failure"` variant to `"critical"`.
@@ -266,6 +266,8 @@ Two Vencord releases moved the API under these plugins, and both are migrated:
   `@webpack/common` - `Forms`, `Button`, `Text`, `Switch`, `TooltipContainer`. These now come from
   `@components/Button`, `@components/Heading` and `@components/Text`, which are Vencord's own React
   components rather than webpack lookups, so they cannot go stale with a Discord rebuild.
+- **v1.15.22** dropped `ref` from `TextInput`'s props, so picking it made every call site report a
+  missing required prop. Nothing here passes a ref, so it is no longer picked.
 
 A missed one of these fails the **build**, not the client, which matters more than it sounds: esbuild
 writes no renderer bundle on failure and Vencord's main process reads `renderer.js` with no guard, so

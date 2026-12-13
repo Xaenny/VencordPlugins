@@ -68,6 +68,13 @@ Churn also runs the other way - a *new* Vencord breaking code that was fine:
   `BaseText` still exists but is `Text as never`, so it no longer type-checks as JSX; use `Text`
   from `@components/Text`. `Forms.FormTitle tag="h5"` becomes a plain `<Heading>` - h5 is its
   default.
+- v1.15.22 (`7d6d15f`, 2026-12) dropped `ref` from `TextInput`'s props, so a
+  `Pick<ComponentPropsWithRef<TextInput>, ... | "ref">` stops satisfying its constraint and every
+  call site starts reporting a missing required prop. Don't pick what you don't pass. It also
+  **replaced eslint with oxlint** - `pnpm lint` runs `oxlint` against `.oxlintrc.json`, and an
+  eslint invocation now fails with "couldn't find eslint.config". `src/userplugins` is in Vencord's
+  `.gitignore` and oxlint skips ignored paths, so linting our code means copying it somewhere else
+  in the tree first.
 
 So before touching a plugin: check the `Vencord v… at: <commit>` line the sync script prints. If
 the crash is inside Vencord's own UI (settings, modals, the toolbox), it is not ours to fix.
@@ -195,6 +202,37 @@ made every message containing an image crash Discord.
   several candidate filters, and render a fallback or nothing when none match.
 - Wrap anything injected into Discord's own render tree in `ErrorBoundary.wrap(..., { noop: true })`.
 
+### A lookup that finds the *wrong* component is the failure mode nothing here guarded
+
+`findComponentSafely` only ever handled "no candidate matched" - it renders a fallback. It has no
+answer for a candidate that matches the wrong component, because that one *renders*, and then throws
+from inside Discord's tree. On 2026-12-13 the Image tab died on `Cannot read properties of undefined
+(reading 'useStore')`: the search bar's last-resort filter was
+
+```ts
+["onClear:", "query:", "inputProps:"]
+```
+
+which matched **four** modules, three of them the pickers' own store-driven bars that read
+`props.store.useStore(...)`. `find` takes the lowest module id, which was one of those, and we pass
+no `store`.
+
+Two things follow, and both are now in the code:
+
+- **A loose fallback is worse than no fallback.** Every candidate has to be narrow enough to pick
+  only a component you can actually drive - not just narrow enough to usually win. Candidate order
+  is not protection: Vencord's `find` only sees modules that have been **initialized**, so the
+  narrow candidates can find nothing in a live client and hand over to the loose one. That is
+  precisely what happened here.
+- **Wrap the resolved component in an `ErrorBoundary` with a fallback**, not only the thing you
+  inject. `ManaSearchBar` is now `ErrorBoundary.wrap(..., { fallback: ... })` in both FavoriteMedia
+  and SavedTexts, so a future mismatch degrades to a plain `<input>` instead of taking the tab down.
+
+Good anchors for a component are the ones that say what it *is*: a string literal it renders
+(`role:"searchbox"`), an icon it imports by name (`StarOutlineIcon` - export names survive
+minification, minified locals do not), an action it dispatches (`FAVORITE_GIF`). A bag of generic
+property names is not an anchor; every component has property names.
+
 ## Verifying a patch against the real Discord build
 
 `node scripts/verify-patches.mjs [ptb|stable|canary]` does this for every patch in the repo. It
@@ -202,6 +240,17 @@ reads the patches out of the plugin sources (so it cannot drift from what ships)
 chunks the app actually loads, splits them on webpack module headers, and prints the module each
 `find` selects and whether the `match` still hits it. Exit code is non-zero if anything is broken.
 **Run it after every Discord or Vencord update, before re-diagnosing anything.**
+
+It checks the **component lookups** too, and that half exists because the patches were the only half
+when the `useStore` crash above shipped. For every `findComponentSafely` filter it prints the module
+each candidate selects, and flags a candidate matching more than one - which is exactly what the
+broken search-bar filter did. Every candidate is reported, not just the first one that resolves,
+because which one wins in a live client depends on what is initialized and this cannot know that.
+
+One caveat worth keeping straight: it matches whole modules, where Vencord's `componentByCode`
+matches the stringified **export**. So an 86KB picker module can contain every fragment of a filter
+without any one component containing them all. It only errs towards flagging, so `AMBIGUOUS` is a
+prompt to go and look rather than proof of a mismatch, and it does not fail the run on its own.
 
 Two things it knows that are easy to get wrong by hand:
 
