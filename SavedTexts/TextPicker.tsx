@@ -26,11 +26,18 @@ interface ManaSearchBarProps {
     onClear?: () => void;
 }
 
-// Resolved lazily and defensively: a stale lookup must not throw during render (that crashes Discord)
+/*
+ * Resolved lazily and defensively: a stale lookup must not throw during render (that crashes
+ * Discord). Each candidate also has to be narrow enough to pick only a bar we can drive - see the
+ * same lookup in FavoriteMedia/components.tsx for what a loose one did to the Image tab.
+ */
 const getManaSearchBar = lazyResolve("the search bar", () => findComponentSafely<ManaSearchBarProps>("the search bar", [
-    ["focusProps:{offset:{top:2,bottom:2,left:4,right:4}}"],
-    ["#{intl::SEARCH}),ref"],
-    ["onClear:", "query:", "inputProps:"]
+    // Discord's plain search input - the leaf that every picker's search bar wraps, so it is the one
+    // already loaded whenever a picker is open. role="searchbox" is a string literal and `clearable`
+    // a prop name, so both survive minification.
+    ["role:\"searchbox\"", "clearable:"],
+    // The analytics wrapper around that leaf, for a build where the leaf stops matching.
+    ["focusProps:{offset:{top:2,bottom:2,left:4,right:4}}"]
 ]));
 
 const ScrollerClasses = findCssClassesLazy("thin", "scrollerBase", "fade");
@@ -45,10 +52,7 @@ function css(classes: unknown, name: string): string {
     }
 }
 
-function ManaSearchBar(props: ManaSearchBarProps) {
-    const Component = getManaSearchBar();
-    if (Component) return <Component {...props} />;
-
+function FallbackSearchBar(props: ManaSearchBarProps) {
     return (
         <input
             className="vc-saved-texts-fallback-search"
@@ -60,6 +64,14 @@ function ManaSearchBar(props: ManaSearchBarProps) {
         />
     );
 }
+
+/** Wrapped so a wrong match degrades to the input above instead of taking the Texts tab down. */
+const ManaSearchBar = ErrorBoundary.wrap(function ManaSearchBar(props: ManaSearchBarProps) {
+    const Component = getManaSearchBar();
+    if (!Component) return <FallbackSearchBar {...props} />;
+
+    return <Component {...props} />;
+}, { fallback: ({ wrappedProps }) => <FallbackSearchBar {...wrappedProps} /> });
 
 const TEXT_GUTTER = 12;
 const TEXT_END_CONTAINER_HEIGHT = 80;

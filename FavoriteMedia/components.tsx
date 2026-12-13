@@ -11,18 +11,27 @@ import { findCssClassesLazy } from "@webpack";
 import { ChannelStore, ExpressionPickerStore, ListScrollerThin, lodash, PermissionsBits, PermissionStore, React, useCallback, useEffect, useMemo, useRef, useState, useStateFromStores } from "@webpack/common";
 import { ComponentProps, ComponentType, ReactNode, Ref } from "react";
 
-import { EmbedContext, EmbedMosaicContext } from ".";
+import { EmbedContext } from ".";
 import { SignedUrlsStore } from "./stores";
 import { AttachmentsComponentProps, CustomItemFormat, FavoriteButtonProps, FavouriteItemFormat, FilePickerItemProps, FilePickerProps, FullEmbed, FullMessageAttachment, ManaSearchBarProps, ScrollerBaseRef } from "./types";
 import { cl, defs, findComponentSafely, hasPermission, isAnimatedMedia, isDirectVideoFile, lazyResolve, logger, markExternalVideoSrc, markStaticImageSrc, sendAttachment, stripExternalVideoMarker, useFavourites, useImageFavourites, useListScroller, useResizeObserver, useVirtualizedMasonry, useVideoFavourites } from "./utils";
 
-// Each entry is a list of code fragments that must all appear in the component. They are tried in
-// order, so a build that renamed one set of minified locals can still be matched by a later,
-// less specific candidate. If nothing matches we render a fallback instead of throwing.
+/*
+ * Each entry is a list of code fragments that must all appear in the component, tried in order.
+ *
+ * Every candidate has to be narrow enough to pick only a search bar we can actually drive. A loose
+ * one is worse than no fallback at all: ["onClear:", "query:", "inputProps:"] used to be the last
+ * resort here, and it matched four modules - three of them the pickers' own store-driven bars, which
+ * read `props.store.useStore(...)`. find() takes the lowest module id, which was one of those, so
+ * the Image tab rendered a bar we pass no store to and died on `undefined.useStore`.
+ */
 const getManaSearchBar = lazyResolve("the search bar", () => findComponentSafely<ManaSearchBarProps>("the search bar", [
-    ["focusProps:{offset:{top:2,bottom:2,left:4,right:4}}"],
-    ["#{intl::SEARCH}),ref"],
-    ["onClear:", "query:", "inputProps:"]
+    // Discord's plain search input - the leaf that every picker's search bar wraps, so it is the one
+    // already loaded whenever a picker is open. role="searchbox" is a string literal and `clearable`
+    // a prop name, so both survive minification.
+    ["role:\"searchbox\"", "clearable:"],
+    // The analytics wrapper around that leaf, for a build where the leaf stops matching.
+    ["focusProps:{offset:{top:2,bottom:2,left:4,right:4}}"]
 ]));
 
 const getFavoriteButton = lazyResolve("the favourite button", () => findComponentSafely<FavoriteButtonProps>("the favourite button", [
@@ -31,8 +40,10 @@ const getFavoriteButton = lazyResolve("the favourite button", () => findComponen
     ["#{intl::GIF_TOOLTIP_REMOVE_FROM_FAVORITES}"],
     // The action it dispatches, plus a prop name. Both survive minification
     ["gifSrc:", "FAVORITE_GIF"],
-    // Shape of its props destructuring, without depending on the minified local names
-    ["gifSrc:", "url:", "format:", "className:", "}=e"]
+    // Last resort, anchored on the icon the button actually renders. StarOutlineIcon is a real
+    // export name rather than a minified local, so it survives a re-minify, and it says far more
+    // about what this component is than another bag of generic property names would.
+    ["StarOutlineIcon", "gifSrc:"]
 ]));
 
 const getSendIcon = lazyResolve("the send icon", () => findComponentSafely("the send icon", [
@@ -60,10 +71,7 @@ const FavoriteButton = ErrorBoundary.wrap(function FavoriteButton(props: Favorit
     return <Component {...props} />;
 }, { noop: true });
 
-function ManaSearchBar(props: ManaSearchBarProps) {
-    const Component = getManaSearchBar();
-    if (Component) return <Component {...props} />;
-
+function FallbackSearchBar(props: ManaSearchBarProps) {
     return (
         <input
             className={cl("fallback-search")}
@@ -75,6 +83,19 @@ function ManaSearchBar(props: ManaSearchBarProps) {
         />
     );
 }
+
+/*
+ * The boundary is the point. A lookup that finds nothing already degrades to the input below, but a
+ * lookup that finds the *wrong* component did not degrade at all - it threw from Discord's render
+ * and took the whole tab down with it. Catching here turns any future mismatch back into a plainer
+ * search box, whatever shape the wrong component expects.
+ */
+const ManaSearchBar = ErrorBoundary.wrap(function ManaSearchBar(props: ManaSearchBarProps) {
+    const Component = getManaSearchBar();
+    if (!Component) return <FallbackSearchBar {...props} />;
+
+    return <Component {...props} />;
+}, { fallback: ({ wrappedProps }) => <FallbackSearchBar {...wrappedProps} /> });
 
 function SendIcon(props: { size?: string; color?: string; }) {
     const Component = getSendIcon();
@@ -608,7 +629,25 @@ interface MediaComponentProps {
 
 const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp|avif|bmp|tiff?)$/i;
 
-function favouriteFromEmbed(embed: FullEmbed, mosaicIndex: number | null): FavoriteButtonProps | null {
+/*
+ * Which image of a multi-image embed an accessory belongs to.
+ *
+ * This used to be a map index, threaded down through a React context by a patch. Discord has rebuilt
+ * the mosaic twice since and that patch no longer has anything to match, so identity replaces
+ * position: the mosaic passes each image's own `url` down to the media component as `original`, and
+ * those props reach us already. No match means no star, rather than a star on the wrong image.
+ */
+function pickEmbedImage(images: FullEmbed["images"], media: MediaComponentProps | undefined) {
+    if (!images?.length) return null;
+    if (images.length === 1) return images[0];
+
+    const original = media?.original;
+    if (!original) return null;
+
+    return images.find(img => img.url === original || img.proxyURL === original) ?? null;
+}
+
+function favouriteFromEmbed(embed: FullEmbed, media: MediaComponentProps | undefined): FavoriteButtonProps | null {
     if (embed.type === "gifv") return null;
 
     const { video, image, images, thumbnail } = embed;
@@ -633,7 +672,7 @@ function favouriteFromEmbed(embed: FullEmbed, mosaicIndex: number | null): Favor
         };
     }
 
-    const img = (mosaicIndex != null && images?.[mosaicIndex]) || image;
+    const img = pickEmbedImage(images, media) ?? image;
     if (!img) return null;
 
     const src = img.proxyURL ?? img.url;
@@ -707,13 +746,12 @@ function warnUnclassifiedMedia(media: MediaComponentProps) {
 
 function MediaAccessoryInner({ media, variant }: { media?: MediaComponentProps; variant?: "slot"; }) {
     const embed = React.useContext(EmbedContext);
-    const mosaicIndex = React.useContext(EmbedMosaicContext);
 
     // Inside an embed the embed itself is the better source (it knows about gifv, external video
     // providers and thumbnails). Everything else - uploaded images, videos and files - only has props.
     const props: FavoriteButtonProps | null = useMemo(
-        () => embed != null ? favouriteFromEmbed(embed, mosaicIndex) : favouriteFromMediaProps(media),
-        [embed, mosaicIndex, media]
+        () => embed != null ? favouriteFromEmbed(embed, media) : favouriteFromMediaProps(media),
+        [embed, media]
     );
 
     if (props == null) {

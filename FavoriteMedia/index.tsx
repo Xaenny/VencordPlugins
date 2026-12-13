@@ -23,10 +23,8 @@ import { EmbedComponent, ExpressionPickerTabProps, ExpressionPickerView, Favouri
 import { getThumbnailUrl, isMediaItem, logger } from "./utils";
 
 export const EmbedContext = proxyLazyWebpack(() => React.createContext<null | FullEmbed>(null));
-export const EmbedMosaicContext = proxyLazyWebpack(() => React.createContext<null | number>(null));
-
 // Bumped whenever this plugin changes, so the console says which build is actually loaded
-const REVISION = "2026-11-05 v1.15.16-components";
+const REVISION = "2026-12-13 searchbar-store-fix";
 
 const ButtonWrapperClasses = findCssClassesLazy("button", "buttonWrapper", "notificationDot");
 const ChannelTextAreaClasses = findCssClassesLazy("buttonContainer", "channelTextArea", "button");
@@ -86,11 +84,18 @@ export default definePlugin({
                     match: /(?<!\.)render\(\)\{/,
                     replace: "render(){return $self.renderEmbed.call(this)}__render(){"
                 },
-                {
-                    // Specify the index for individual items in embed.images
-                    match: /\.images\.map\((\i)=>(this.renderImage\(\{[^}]{50,100}\}\))\)/,
-                    replace: ".images.map(($1,index)=>$self.renderEmbedMosaicItem($2,index))"
-                }
+                /*
+                 * There used to be a second replacement here, threading the map index of each image
+                 * in a multi-image embed through a React context so the accessory knew which image
+                 * it belonged to. Discord has since rebuilt the mosaic twice and it no longer maps
+                 * `this.renderImage` at all - it builds descriptors for a generic media grid - so
+                 * there was nothing left to anchor to.
+                 *
+                 * It is not re-anchored, because position was always the brittle way to ask the
+                 * question. The mosaic hands each image's own `url` down to the media component as
+                 * `original`, and the accessory already receives those props, so it identifies its
+                 * image by url instead (see pickEmbedImage). That is one patch fewer to go stale.
+                 */
             ]
         },
         {
@@ -157,19 +162,19 @@ export default definePlugin({
             find: /\.track\([A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*\.GIF_FAVORITED,\{total_num_favorited:/,
             replacement: {
                 /*
-                 * The favourite-*add* action. Discord moved it out of a named function declaration
-                 * and into an anonymous property on the module's export object, so there is no name
-                 * left to match on - and the unfavourite action sitting a few properties earlier is
-                 * identical up to its body, so matching the shape alone would wrap the wrong one
-                 * (and it comes first, which is the one a non-global replace would take).
+                 * The favourite-*add* action, which is an anonymous property on the module's export
+                 * object, sitting a few properties after the unfavourite one. Both call
+                 * updateAsync("favoriteGifs", ...), so the shape alone would wrap the wrong one -
+                 * and the unfavourite comes first, which is the one a non-global replace takes.
                  *
-                 * The lookahead is the discriminator, and it is a property rather than a distance:
-                 * this is the body that reaches .GIF_FAVORITED without passing .GIF_UNFAVORITED on
-                 * the way. The leading dot matters - "GIF_UNFAVORITED" ends in "FAVORITED" and would
-                 * otherwise match both.
+                 * Two things tell them apart, and both come from Discord adding favourite
+                 * categories: add now takes (item, categoryId) where remove still takes one
+                 * argument, and add delegates its body to a named helper, `n=>M(n,e,t)`, where
+                 * remove still inlines a block. The lookahead asserts the delegating call without
+                 * consuming it, so the replacement only has to restate the call it matched.
                  */
-                match: /:function\((\i)\)\{(\i\.\i)\.updateAsync\("favoriteGifs",(?=(?:(?!\.GIF_UNFAVORITED)[\s\S])*?\.GIF_FAVORITED)/,
-                replace: ":async function($1){$1=await $self.interceptAddToFavourites({...$1,url:$1.url});if(null==$1)return;$2.updateAsync(\"favoriteGifs\","
+                match: /:function\((\i),(\i)\)\{(\i\.\i)\.updateAsync\("favoriteGifs",(?=\i=>\i\()/,
+                replace: ":async function($1,$2){$1=await $self.interceptAddToFavourites({...$1,url:$1.url});if(null==$1)return;$3.updateAsync(\"favoriteGifs\","
             }
         }
     ],
@@ -287,14 +292,6 @@ export default definePlugin({
         } catch (err) {
             logger.error("Failed to provide the embed context", err);
             return rendered;
-        }
-    },
-    renderEmbedMosaicItem(children: ReactNode, index: number) {
-        try {
-            return <EmbedMosaicContext.Provider value={index}>{children}</EmbedMosaicContext.Provider>;
-        } catch (err) {
-            logger.error("Failed to provide the embed mosaic context", err);
-            return children;
         }
     },
     renderMediaAccessory(media: unknown, variant?: "slot") {

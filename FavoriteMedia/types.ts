@@ -49,9 +49,14 @@ export interface MessageComponentClass extends Omit<ComponentClass<MessageCompon
     };
 }
 
+/*
+ * "ref" is deliberately not picked. Vencord v1.15.22's TextInput props no longer carry one, so
+ * Pick<..., "ref"> stopped satisfying its constraint and every call site started reporting a missing
+ * required prop. Nothing here passes a ref, so the simplest honest fix is not to claim one.
+ */
 export interface ManaSearchBarProps extends Pick<
     ComponentPropsWithRef<TextInput>,
-    "autoFocus" | "placeholder" | "onKeyDown" | "disabled" | "onChange" | "onBlur" | "onFocus" | "autoComplete" | "ref"
+    "autoFocus" | "placeholder" | "onKeyDown" | "disabled" | "onChange" | "onBlur" | "onFocus" | "autoComplete"
 > {
     query?: string;
     onClear?: () => void;
